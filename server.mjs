@@ -1,109 +1,129 @@
 
-import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { createClient } from '@libsql/client';
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '127.0.0.1';
 
 const page = new URL('./index.html', import.meta.url);
-const dbPath = fileURLToPath(
-  new URL('./desk.sqlite', import.meta.url)
-);
 
-const db = new DatabaseSync(dbPath);
-
-// schema of tickets table
-db.exec(`
-  CREATE TABLE IF NOT EXISTS tickets (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT NOT NULL,
-    owner TEXT,
-    room TEXT NOT NULL DEFAULT 'Unknown',
-    status TEXT NOT NULL DEFAULT 'open',
-    resolution_note TEXT,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    resolved_at TEXT
-  );
-`);
-
-// Check existing columns for migration
-function getColumns(tableName) {
-  return db.prepare(
-    `PRAGMA table_info(${tableName})`
-  ).all().map(column => column.name);
+// Check environment variables before connecting
+if (!process.env.TURSO_DATABASE_URL) {
+  throw new Error('TURSO_DATABASE_URL is missing.');
 }
 
-// Migrate original starter database without changing ticket IDs
-const columns = getColumns('tickets');
-
-if (!columns.includes('room')) {
-  db.exec(
-    "ALTER TABLE tickets ADD COLUMN room TEXT NOT NULL DEFAULT 'Unknown'"
-  );
+if (!process.env.TURSO_AUTH_TOKEN) {
+  throw new Error('TURSO_AUTH_TOKEN is missing.');
 }
 
-if (!columns.includes('status')) {
-  db.exec(
-    "ALTER TABLE tickets ADD COLUMN status TEXT NOT NULL DEFAULT 'open'"
-  );
-}
+// Connect to Turso
+const db = createClient({
+  url: process.env.TURSO_DATABASE_URL,
+  authToken: process.env.TURSO_AUTH_TOKEN
+});
 
-if (!columns.includes('resolution_note')) {
-  db.exec(
-    'ALTER TABLE tickets ADD COLUMN resolution_note TEXT'
-  );
-}
-
-if (!columns.includes('created_at')) {
-  db.exec(`
-    ALTER TABLE tickets
-    ADD COLUMN created_at TEXT
+//db initialization and migration
+async function initializeDatabase() {
+  // Create table if it does not exist
+  await db.execute(`
+    CREATE TABLE IF NOT EXISTS tickets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      owner TEXT,
+      room TEXT NOT NULL DEFAULT 'Unknown',
+      status TEXT NOT NULL DEFAULT 'open',
+      resolution_note TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      resolved_at TEXT
+    )
   `);
 
-  db.exec(`
+  // Get existing columns
+  async function getColumns(tableName) {
+    const result = await db.execute(
+      `PRAGMA table_info(${tableName})`
+    );
+
+    return result.rows.map(column => column.name);
+  }
+
+  const columns = await getColumns('tickets');
+
+  // Migrate older starter databases
+  if (!columns.includes('room')) {
+    await db.execute(`
+      ALTER TABLE tickets
+      ADD COLUMN room TEXT NOT NULL DEFAULT 'Unknown'
+    `);
+  }
+
+  if (!columns.includes('status')) {
+    await db.execute(`
+      ALTER TABLE tickets
+      ADD COLUMN status TEXT NOT NULL DEFAULT 'open'
+    `);
+  }
+
+  if (!columns.includes('resolution_note')) {
+    await db.execute(`
+      ALTER TABLE tickets
+      ADD COLUMN resolution_note TEXT
+    `);
+  }
+
+  if (!columns.includes('created_at')) {
+    await db.execute(`
+      ALTER TABLE tickets
+      ADD COLUMN created_at TEXT
+    `);
+
+    await db.execute(`
+      UPDATE tickets
+      SET created_at = CURRENT_TIMESTAMP
+      WHERE created_at IS NULL
+    `);
+  }
+
+  if (!columns.includes('resolved_at')) {
+    await db.execute(`
+      ALTER TABLE tickets
+      ADD COLUMN resolved_at TEXT
+    `);
+  }
+
+  // Ensure existing owned tickets are in progress
+  await db.execute(`
     UPDATE tickets
-    SET created_at = CURRENT_TIMESTAMP
-    WHERE created_at IS NULL
+    SET status = CASE
+      WHEN owner IS NOT NULL AND TRIM(owner) <> ''
+      THEN 'in_progress'
+      ELSE 'open'
+    END
+    WHERE status IS NULL
+       OR status = ''
+       OR (
+         status = 'open'
+         AND owner IS NOT NULL
+         AND TRIM(owner) <> ''
+       )
   `);
+
+  // Insert starter tickets without replacing existing records
+  await db.execute(`
+    INSERT OR IGNORE INTO tickets
+      (id, title, owner, room, status)
+    VALUES
+      (1, 'Printer offline', NULL, 'Unknown', 'open'),
+      (2, 'Projector flickers', 'Mira', 'Unknown', 'in_progress'),
+      (3, 'Printer offline', NULL, 'Unknown', 'open'),
+      (4, 'Wi-Fi drops in Room 6', NULL, 'Room 6', 'open')
+  `);
+
+  console.log('Turso database initialized successfully.');
 }
 
-if (!columns.includes('resolved_at')) {
-  db.exec(
-    'ALTER TABLE tickets ADD COLUMN resolved_at TEXT'
-  );
-}
 
-// Make sure existing owned tickets are in progress
-db.prepare(`
-  UPDATE tickets
-  SET status = CASE
-    WHEN owner IS NOT NULL AND TRIM(owner) <> ''
-    THEN 'in_progress'
-    ELSE 'open'
-  END
-  WHERE status IS NULL
-     OR status = ''
-     OR (
-       status = 'open'
-       AND owner IS NOT NULL
-       AND TRIM(owner) <> ''
-     )
-`).run();
-
-// // Insert sample tickets without replacing existing records
-// db.exec(`
-//   INSERT OR IGNORE INTO tickets
-//     (id, title, owner, room, status)
-//   VALUES
-//     (1, 'Printer offline', NULL, 'Unknown', 'open'),
-//     (2, 'Projector flickers', 'Mira', 'Unknown', 'in_progress'),
-//     (3, 'Printer offline', NULL, 'Unknown', 'open'),
-//     (4, 'Wi-Fi drops in Room 6', NULL, 'Room 6', 'open');
-// `);
-
-// JSON response helper
 function sendJson(res, status, data) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -113,7 +133,6 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-// Custom HTTP error
 class HttpError extends Error {
   constructor(status, message) {
     super(message);
@@ -121,7 +140,7 @@ class HttpError extends Error {
   }
 }
 
-// Read JSON request body
+
 async function readJsonBody(req) {
   let body = '';
 
@@ -148,7 +167,6 @@ async function readJsonBody(req) {
   }
 }
 
-// Validate required text fields
 function requiredText(value, fieldName, maxLength = 200) {
   if (
     typeof value !== 'string' ||
@@ -172,7 +190,6 @@ function requiredText(value, fieldName, maxLength = 200) {
   return trimmed;
 }
 
-// Validate ticket ID
 function requiredTicketId(value) {
   const id = Number(value);
 
@@ -186,14 +203,17 @@ function requiredTicketId(value) {
   return id;
 }
 
-// Fetch one ticket
-function getTicket(id) {
-  return db.prepare(
-    'SELECT * FROM tickets WHERE id = ?'
-  ).get(id);
+
+async function getTicket(id) {
+  const result = await db.execute({
+    sql: 'SELECT * FROM tickets WHERE id = ?',
+    args: [id]
+  });
+
+  return result.rows[0] || null;
 }
 
-// Create HTTP server
+//server
 const server = createServer(async (req, res) => {
   const url = new URL(
     req.url,
@@ -203,7 +223,6 @@ const server = createServer(async (req, res) => {
   const path = url.pathname;
 
   try {
-
     // GET /
     // Serve frontend
     if (req.method === 'GET' && path === '/') {
@@ -220,8 +239,7 @@ const server = createServer(async (req, res) => {
     // GET /tickets
     // Fetch all tickets
     if (req.method === 'GET' && path === '/tickets') {
-
-      const tickets = db.prepare(`
+      const result = await db.execute(`
         SELECT
           id,
           title,
@@ -233,15 +251,16 @@ const server = createServer(async (req, res) => {
           resolved_at
         FROM tickets
         ORDER BY id DESC
-      `).all();
+      `);
 
-      return sendJson(res, 200, { tickets });
+      return sendJson(res, 200, {
+        tickets: result.rows
+      });
     }
 
     // POST /tickets
     // Create a new ticket
     if (req.method === 'POST' && path === '/tickets') {
-
       const input = await readJsonBody(req);
 
       const title = requiredText(
@@ -256,12 +275,15 @@ const server = createServer(async (req, res) => {
         80
       );
 
-      const result = db.prepare(`
-        INSERT INTO tickets (title, room, status)
-        VALUES (?, ?, 'open')
-      `).run(title, room);
+      const result = await db.execute({
+        sql: `
+          INSERT INTO tickets (title, room, status)
+          VALUES (?, ?, 'open')
+        `,
+        args: [title, room]
+      });
 
-      const ticket = getTicket(
+      const ticket = await getTicket(
         Number(result.lastInsertRowid)
       );
 
@@ -275,7 +297,6 @@ const server = createServer(async (req, res) => {
     // POST /claim
     // Claim an open ticket
     if (req.method === 'POST' && path === '/claim') {
-
       const input = await readJsonBody(req);
 
       const ticketId = requiredTicketId(
@@ -288,22 +309,24 @@ const server = createServer(async (req, res) => {
         80
       );
 
-      // Atomic conditional update.
+      // Atomic conditional update:
       // Only one volunteer can claim an open ticket.
-      const result = db.prepare(`
-        UPDATE tickets
-        SET
-          owner = ?,
-          status = 'in_progress'
-        WHERE
-          id = ?
-          AND status = 'open'
-          AND owner IS NULL
-      `).run(name, ticketId);
+      const result = await db.execute({
+        sql: `
+          UPDATE tickets
+          SET
+            owner = ?,
+            status = 'in_progress'
+          WHERE
+            id = ?
+            AND status = 'open'
+            AND owner IS NULL
+        `,
+        args: [name, ticketId]
+      });
 
-      if (Number(result.changes) === 0) {
-
-        const ticket = getTicket(ticketId);
+      if (Number(result.rowsAffected) === 0) {
+        const ticket = await getTicket(ticketId);
 
         if (!ticket) {
           throw new HttpError(
@@ -321,14 +344,13 @@ const server = createServer(async (req, res) => {
       return sendJson(res, 200, {
         success: true,
         message: 'Ticket claimed successfully.',
-        ticket: getTicket(ticketId)
+        ticket: await getTicket(ticketId)
       });
     }
 
     // POST /resolve
     // Resolve an in-progress ticket
     if (req.method === 'POST' && path === '/resolve') {
-
       const input = await readJsonBody(req);
 
       const ticketId = requiredTicketId(
@@ -342,20 +364,22 @@ const server = createServer(async (req, res) => {
       );
 
       // Only in-progress tickets can be resolved
-      const result = db.prepare(`
-        UPDATE tickets
-        SET
-          status = 'resolved',
-          resolution_note = ?,
-          resolved_at = CURRENT_TIMESTAMP
-        WHERE
-          id = ?
-          AND status = 'in_progress'
-      `).run(resolutionNote, ticketId);
+      const result = await db.execute({
+        sql: `
+          UPDATE tickets
+          SET
+            status = 'resolved',
+            resolution_note = ?,
+            resolved_at = CURRENT_TIMESTAMP
+          WHERE
+            id = ?
+            AND status = 'in_progress'
+        `,
+        args: [resolutionNote, ticketId]
+      });
 
-      if (Number(result.changes) === 0) {
-
-        const ticket = getTicket(ticketId);
+      if (Number(result.rowsAffected) === 0) {
+        const ticket = await getTicket(ticketId);
 
         if (!ticket) {
           throw new HttpError(
@@ -373,7 +397,7 @@ const server = createServer(async (req, res) => {
       return sendJson(res, 200, {
         success: true,
         message: 'Ticket resolved successfully.',
-        ticket: getTicket(ticketId)
+        ticket: await getTicket(ticketId)
       });
     }
 
@@ -383,14 +407,13 @@ const server = createServer(async (req, res) => {
     });
 
   } catch (error) {
-
     if (error instanceof HttpError) {
       return sendJson(res, error.status, {
         error: error.message
       });
     }
 
-    console.error(error);
+    console.error('Server error:', error);
 
     return sendJson(res, 500, {
       error: 'An unexpected server error occurred.'
@@ -398,32 +421,30 @@ const server = createServer(async (req, res) => {
   }
 });
 
-// Start server
-server.listen(PORT, HOST, () => {
-  console.log(
-    `Campus Help Desk running at http://${HOST}:${PORT}`
-  );
-});
+//server initialisation
+try {
+  await initializeDatabase();
 
-// Gracefully close database
-function closeDatabase() {
-  try {
-    db.close();
-  } catch {
-    // Already closed
-  }
+  server.listen(PORT, HOST, () => {
+    console.log(
+      `Campus Help Desk running at http://${HOST}:${PORT}`
+    );
+  });
+} catch (error) {
+  console.error('Database initialization failed:', error);
+  await db.close();
+  process.exit(1);
 }
 
-process.on('SIGINT', () => {
-  server.close(() => {
-    closeDatabase();
-    process.exit(0);
-  });
-});
+//shutdown
+async function shutdown() {
+  console.log('Shutting down server...');
 
-process.on('SIGTERM', () => {
-  server.close(() => {
-    closeDatabase();
+  server.close(async () => {
+    await db.close();
     process.exit(0);
   });
-});
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

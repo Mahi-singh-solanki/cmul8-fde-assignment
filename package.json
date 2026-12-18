@@ -1,0 +1,24 @@
+{
+  "name": "cmul8-fde-assignment",
+  "version": "1.0.0",
+  "description": "**Forward Deployed Engineer (FDE) · Entry-level take-home**",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mahi-singh-solanki/cmul8-fde-assignment.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/Mahi-singh-solanki/cmul8-fde-assignment/issues"
+  },
+  "homepage": "https://github.com/Mahi-singh-solanki/cmul8-fde-assignment#readme",
+  "dependencies": {
+    "@libsql/client": "^0.18.0"
+  }
+}
