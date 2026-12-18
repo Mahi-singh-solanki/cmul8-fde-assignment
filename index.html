@@ -1,38 +1,522 @@
 <!doctype html>
 <html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Campus help desk</title>
-<style>
-  body {font: 17px/1.5 system-ui; max-width: 680px; margin: 8vh auto; padding: 16px; color: #173045; background: #f6f8fb}
-  article {background: white; margin: 12px 0; border: 1px solid #ccd7df; border-radius: 10px; padding: 16px}
-  input, button {font: inherit; padding: 6px 12px; border: 1px solid #99acb9; border-radius: 6px}
-  button {background: #126757; color: white; cursor: pointer}
-  #message {color: #963824}
-</style>
-<main>
-  <h1>Campus help desk</h1>
-  <!-- TODO: Add a name field. -->
-  <p id="message" role="status"></p>
-  <section id="tickets"></section>
-</main>
-<script>
-  const list = document.querySelector('#tickets');
-  const message = document.querySelector('#message');
-
-  async function loadTickets() {
-    const response = await fetch('/tickets');
-    if (!response.ok) throw new Error('Could not load tickets');
-    const tickets = await response.json();
-    list.replaceChildren();
-    for (const ticket of tickets) {
-      const row = document.createElement('article');
-      row.textContent = '#' + ticket.id + ' · ' + ticket.title + ' — ' + (ticket.owner ?? 'Unclaimed');
-      // TODO: Add a claim action here.
-      list.append(row);
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f7fb">
+  <title>Campus Help Desk</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #172b3a;
+      --muted: #657789;
+      --line: #dce5ec;
+      --surface: #ffffff;
+      --page: #f4f7fb;
+      --brand: #176b5b;
+      --brand-dark: #105446;
+      --blue-bg: #eaf2ff;
+      --blue: #245db4;
+      --amber-bg: #fff4d8;
+      --amber: #946200;
+      --green-bg: #e4f6ed;
+      --green: #16734b;
+      --red-bg: #fff0ed;
+      --red: #a33c2d;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
-  }
 
-  loadTickets().catch(error => { message.textContent = error.message; });
-</script>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--page);
+      color: var(--ink);
+      font-size: 15px;
+      line-height: 1.5;
+    }
+    button, input, textarea { font: inherit; }
+    button { cursor: pointer; }
+    .shell { width: min(100% - 32px, 1040px); margin: 42px auto 64px; }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 26px;
+    }
+    .eyebrow {
+      margin: 0 0 5px;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 750;
+      letter-spacing: .12em;
+      text-transform: uppercase;
+    }
+    h1 { margin: 0; font-size: clamp(27px, 4vw, 36px); letter-spacing: -.04em; }
+    .subtitle { margin: 7px 0 0; color: var(--muted); }
+    .live {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
+      border: 1px solid #cce8da;
+      border-radius: 999px;
+      padding: 7px 11px;
+      color: var(--green);
+      background: #f2fbf6;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .live::before {
+      content: "";
+      width: 7px; height: 7px;
+      border-radius: 50%;
+      background: #25a56b;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      margin: 24px 0;
+    }
+    .stat, .panel, .ticket {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      box-shadow: 0 3px 12px rgba(24, 48, 66, .035);
+    }
+    .stat { padding: 17px 19px; }
+    .stat-label { color: var(--muted); font-size: 13px; font-weight: 600; }
+    .stat-number { margin-top: 4px; font-size: 30px; line-height: 1.2; font-weight: 750; letter-spacing: -.04em; }
+    .stat.open .stat-number { color: var(--blue); }
+    .stat.progress .stat-number { color: var(--amber); }
+    .stat.resolved .stat-number { color: var(--green); }
+    .panel { padding: 22px; margin-bottom: 24px; }
+    .section-heading {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 17px;
+    }
+    h2 { margin: 0; font-size: 18px; letter-spacing: -.02em; }
+    .hint { color: var(--muted); font-size: 13px; margin: 4px 0 0; }
+    .form-grid { display: grid; grid-template-columns: 1.5fr 1fr auto; gap: 12px; align-items: end; }
+    .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    label { color: #405465; font-size: 12px; font-weight: 700; }
+    input, textarea {
+      width: 100%;
+      border: 1px solid #cbd7e0;
+      border-radius: 8px;
+      background: #fff;
+      color: var(--ink);
+      padding: 10px 12px;
+      outline: none;
+    }
+    input:focus, textarea:focus { border-color: #438d7d; box-shadow: 0 0 0 3px rgba(23, 107, 91, .11); }
+    input::placeholder, textarea::placeholder { color: #9aa8b3; }
+    textarea { resize: vertical; min-height: 76px; }
+    .btn {
+      display: inline-flex;
+      justify-content: center;
+      align-items: center;
+      gap: 7px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-weight: 700;
+      transition: background .15s ease, transform .15s ease;
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn-primary { background: var(--brand); color: #fff; }
+    .btn-primary:hover { background: var(--brand-dark); }
+    .btn-secondary { background: #f5f8fa; color: #31495a; border-color: var(--line); }
+    .btn-secondary:hover { background: #eaf0f4; }
+    .btn:disabled { cursor: wait; opacity: .65; }
+    .message {
+      display: none;
+      padding: 11px 13px;
+      margin: 0 0 18px;
+      border-radius: 9px;
+      font-size: 13px;
+    }
+    .message.show { display: block; }
+    .message.error { color: var(--red); background: var(--red-bg); border: 1px solid #f2d2cb; }
+    .message.success { color: var(--green); background: var(--green-bg); border: 1px solid #c9ead8; }
+    .queue-head {
+      display: flex;
+      align-items: end;
+      justify-content: space-between;
+      gap: 14px;
+      margin: 30px 0 14px;
+    }
+    .filters { display: flex; flex-wrap: wrap; gap: 7px; }
+    .filter {
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 7px 12px;
+      background: #fff;
+      color: #526576;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .filter[aria-pressed="true"] { color: #fff; background: var(--brand); border-color: var(--brand); }
+    .ticket-list { display: grid; gap: 12px; }
+    .ticket { padding: 18px; }
+    .ticket-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; }
+    .ticket-title { margin: 0; font-size: 16px; font-weight: 750; overflow-wrap: anywhere; }
+    .ticket-meta { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+    .status {
+      flex: 0 0 auto;
+      border-radius: 999px;
+      padding: 5px 9px;
+      font-size: 11px;
+      font-weight: 800;
+    }
+    .status-open { color: var(--blue); background: var(--blue-bg); }
+    .status-in_progress { color: var(--amber); background: var(--amber-bg); }
+    .status-resolved { color: var(--green); background: var(--green-bg); }
+    .ticket-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-top: 15px; }
+    .claim-form { display: flex; flex: 1 1 330px; gap: 8px; align-items: end; }
+    .claim-form .field { flex: 1; }
+    .resolve-form { display: grid; grid-template-columns: 1fr auto; gap: 9px; align-items: end; margin-top: 15px; }
+    .resolution {
+      margin-top: 13px;
+      padding: 11px 13px;
+      background: #f4faf6;
+      border: 1px solid #d9eee1;
+      border-radius: 9px;
+    }
+    .resolution-label { color: var(--green); font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+    .resolution p { margin: 4px 0 0; color: #385c49; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .empty {
+      padding: 38px 18px;
+      text-align: center;
+      border: 1px dashed #cbd7e0;
+      border-radius: 13px;
+      color: var(--muted);
+      background: rgba(255,255,255,.65);
+    }
+    .empty strong { display: block; color: var(--ink); margin-bottom: 4px; }
+    .footer { margin-top: 22px; text-align: center; color: #8a99a5; font-size: 11px; }
+    @media (max-width: 700px) {
+      .shell { margin-top: 25px; }
+      .form-grid { grid-template-columns: 1fr; }
+      .form-grid .btn { width: 100%; }
+      .queue-head { align-items: flex-start; flex-direction: column; }
+      .resolve-form { grid-template-columns: 1fr; }
+      .resolve-form .btn { width: 100%; }
+    }
+    @media (max-width: 480px) {
+      .stats { gap: 8px; }
+      .stat { padding: 13px 11px; }
+      .stat-number { font-size: 25px; }
+      .topbar { align-items: flex-start; }
+      .live { font-size: 0; padding: 9px; }
+      .live::before { width: 8px; height: 8px; }
+      .claim-form { flex-direction: column; align-items: stretch; }
+      .claim-form .btn { width: 100%; }
+      .ticket-top { align-items: flex-start; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Volunteer operations</p>
+        <h1>Campus Help Desk</h1>
+        <p class="subtitle">Report issues, coordinate repairs and keep a record of completed work.</p>
+      </div>
+      <span class="live">Help desk active</span>
+    </header>
+
+    <section class="stats" aria-label="Ticket totals">
+      <article class="stat open">
+        <div class="stat-label">Open</div>
+        <div class="stat-number" id="open-count">—</div>
+      </article>
+      <article class="stat progress">
+        <div class="stat-label">In progress</div>
+        <div class="stat-number" id="progress-count">—</div>
+      </article>
+      <article class="stat resolved">
+        <div class="stat-label">Resolved</div>
+        <div class="stat-number" id="resolved-count">—</div>
+      </article>
+    </section>
+
+    <div id="message" class="message" role="status" aria-live="polite"></div>
+
+    <section class="panel" aria-labelledby="report-heading">
+      <div class="section-heading">
+        <div>
+          <h2 id="report-heading">Report a problem</h2>
+          <p class="hint">Add a clear description and the room where the issue is located.</p>
+        </div>
+      </div>
+      <form id="create-form" class="form-grid">
+        <div class="field">
+          <label for="title">Problem title</label>
+          <input id="title" name="title" maxlength="200" placeholder="e.g. Printer offline" required>
+        </div>
+        <div class="field">
+          <label for="room">Room</label>
+          <input id="room" name="room" maxlength="80" placeholder="e.g. Room 101" required>
+        </div>
+        <button class="btn btn-primary" type="submit">＋ Create ticket</button>
+      </form>
+    </section>
+
+    <section aria-labelledby="queue-heading">
+      <div class="queue-head">
+        <div>
+          <h2 id="queue-heading">Ticket queue</h2>
+          <p class="hint" id="queue-subtitle">All reported problems, including completed work.</p>
+        </div>
+        <div class="filters" role="group" aria-label="Filter tickets">
+          <button class="filter" type="button" data-filter="all" aria-pressed="true">All</button>
+          <button class="filter" type="button" data-filter="open" aria-pressed="false">Open</button>
+          <button class="filter" type="button" data-filter="in_progress" aria-pressed="false">In progress</button>
+          <button class="filter" type="button" data-filter="resolved" aria-pressed="false">Resolved</button>
+        </div>
+      </div>
+      <div id="tickets" class="ticket-list" aria-live="polite">
+        <div class="empty">Loading tickets…</div>
+      </div>
+    </section>
+
+    <p class="footer">Campus Help Desk · Ticket history is retained for shift handovers.</p>
+  </main>
+
+  <script>
+    const list = document.querySelector('#tickets');
+    const message = document.querySelector('#message');
+    const createForm = document.querySelector('#create-form');
+    const filterButtons = [...document.querySelectorAll('[data-filter]')];
+
+    let tickets = [];
+    let activeFilter = 'all';
+
+    function showMessage(text, type = 'error') {
+      message.textContent = text;
+      message.className = `message show ${type}`;
+    }
+
+    function clearMessage() {
+      message.textContent = '';
+      message.className = 'message';
+    }
+
+    async function api(path, options = {}) {
+      const response = await fetch(path, {
+        ...options,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(options.headers || {})
+        }
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || `Request failed (${response.status}).`);
+      }
+      return data;
+    }
+
+    function makeElement(tag, className, text) {
+      const element = document.createElement(tag);
+      if (className) element.className = className;
+      if (text !== undefined) element.textContent = text;
+      return element;
+    }
+
+    function formatStatus(status) {
+      if (status === 'in_progress') return 'In progress';
+      if (status === 'resolved') return 'Resolved';
+      return 'Open';
+    }
+
+    function updateCounts() {
+      const counts = {
+        open: tickets.filter(ticket => ticket.status === 'open').length,
+        in_progress: tickets.filter(ticket => ticket.status === 'in_progress').length,
+        resolved: tickets.filter(ticket => ticket.status === 'resolved').length
+      };
+
+      document.querySelector('#open-count').textContent = counts.open;
+      document.querySelector('#progress-count').textContent = counts.in_progress;
+      document.querySelector('#resolved-count').textContent = counts.resolved;
+    }
+
+    function renderTicket(ticket) {
+      const card = makeElement('article', 'ticket');
+      const top = makeElement('div', 'ticket-top');
+      const titleGroup = makeElement('div');
+      titleGroup.append(
+        makeElement('h3', 'ticket-title', `#${ticket.id} · ${ticket.title}`),
+        makeElement('p', 'ticket-meta', `Room: ${ticket.room || 'Unknown'} · ${ticket.owner ? `Owner: ${ticket.owner}` : 'Unassigned'}`)
+      );
+
+      const status = makeElement('span', `status status-${ticket.status}`, formatStatus(ticket.status));
+      top.append(titleGroup, status);
+      card.append(top);
+
+      if (ticket.status === 'open') {
+        const claimForm = makeElement('form', 'claim-form');
+        const field = makeElement('div', 'field');
+        const label = makeElement('label', '', `Volunteer name`);
+        const nameInput = makeElement('input');
+        nameInput.type = 'text';
+        nameInput.name = 'name';
+        nameInput.maxLength = 80;
+        nameInput.placeholder = 'Enter your name';
+        nameInput.required = true;
+        label.htmlFor = `volunteer-${ticket.id}`;
+        nameInput.id = `volunteer-${ticket.id}`;
+        field.append(label, nameInput);
+
+        const button = makeElement('button', 'btn btn-primary', 'Claim ticket');
+        button.type = 'submit';
+        claimForm.append(field, button);
+        claimForm.addEventListener('submit', async (event) => {
+          event.preventDefault();
+          clearMessage();
+          button.disabled = true;
+          try {
+            await api('/claim', {
+              method: 'POST',
+              body: JSON.stringify({ ticketId: ticket.id, name: nameInput.value })
+            });
+            showMessage(`Ticket #${ticket.id} has been claimed.`, 'success');
+            await loadTickets();
+          } catch (error) {
+            showMessage(error.message);
+            await loadTickets();
+          } finally {
+            button.disabled = false;
+          }
+        });
+        card.append(claimForm);
+      }
+
+      if (ticket.status === 'in_progress') {
+        const resolveForm = makeElement('form', 'resolve-form');
+        const field = makeElement('div', 'field');
+        const label = makeElement('label', '', 'Resolution note');
+        const note = makeElement('textarea');
+        note.name = 'resolutionNote';
+        note.maxLength = 1000;
+        note.placeholder = 'Explain what was done to fix the problem…';
+        note.required = true;
+        field.append(label, note);
+
+        const button = makeElement('button', 'btn btn-primary', 'Resolve ticket');
+        button.type = 'submit';
+        resolveForm.append(field, button);
+        resolveForm.addEventListener('submit', async (event) => {
+          event.preventDefault();
+          clearMessage();
+          button.disabled = true;
+          try {
+            await api('/resolve', {
+              method: 'POST',
+              body: JSON.stringify({ ticketId: ticket.id, resolutionNote: note.value })
+            });
+            showMessage(`Ticket #${ticket.id} has been resolved.`, 'success');
+            await loadTickets();
+          } catch (error) {
+            showMessage(error.message);
+            await loadTickets();
+          } finally {
+            button.disabled = false;
+          }
+        });
+        card.append(resolveForm);
+      }
+
+      if (ticket.status === 'resolved') {
+        const resolution = makeElement('div', 'resolution');
+        resolution.append(
+          makeElement('div', 'resolution-label', 'Resolution'),
+          makeElement('p', '', ticket.resolution_note || 'No resolution note recorded.')
+        );
+        card.append(resolution);
+      }
+
+      return card;
+    }
+
+    function renderTickets() {
+      updateCounts();
+      filterButtons.forEach(button => {
+        button.setAttribute('aria-pressed', String(button.dataset.filter === activeFilter));
+      });
+
+      const visibleTickets = activeFilter === 'all'
+        ? tickets
+        : tickets.filter(ticket => ticket.status === activeFilter);
+
+      list.replaceChildren();
+      if (visibleTickets.length === 0) {
+        const empty = makeElement('div', 'empty');
+        empty.append(
+          makeElement('strong', '', 'No tickets in this view'),
+          makeElement('span', '', activeFilter === 'all'
+            ? 'New reports will appear here.'
+            : `There are currently no ${formatStatus(activeFilter).toLowerCase()} tickets.`)
+        );
+        list.append(empty);
+        return;
+      }
+
+      visibleTickets.forEach(ticket => list.append(renderTicket(ticket)));
+    }
+
+    async function loadTickets() {
+      const data = await api('/tickets');
+      tickets = data.tickets;
+      renderTickets();
+    }
+
+    createForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      clearMessage();
+
+      const submitButton = createForm.querySelector('button[type="submit"]');
+      submitButton.disabled = true;
+
+      try {
+        const formData = new FormData(createForm);
+        await api('/tickets', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: formData.get('title'),
+            room: formData.get('room')
+          })
+        });
+        createForm.reset();
+        activeFilter = 'all';
+        showMessage('Ticket created successfully.', 'success');
+        await loadTickets();
+      } catch (error) {
+        showMessage(error.message);
+      } finally {
+        submitButton.disabled = false;
+      }
+    });
+
+    filterButtons.forEach(button => {
+      button.addEventListener('click', () => {
+        activeFilter = button.dataset.filter;
+        renderTickets();
+      });
+    });
+
+    loadTickets().catch(error => {
+      list.replaceChildren(makeElement('div', 'empty', error.message));
+      showMessage('Could not load tickets. Check that the server is running and refresh the page.');
+    });
+  </script>
+</body>
 </html>
